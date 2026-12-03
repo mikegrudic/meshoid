@@ -14,7 +14,8 @@ def radtransfer(j, m, kappa, x, h, gridres, L, center=0, i0=0):
 
     Solves the radiative transfer equation with emission and absorption along a
     grid of sightlines, at multiple frequencies. Raytraces in parallel, with number
-    of threads determined by numba set_num_threads
+    of threads determined by numba set_num_threads. Sightlines run along z and
+    the observer is at z = +infinity.
 
     Parameters
     ----------
@@ -131,8 +132,8 @@ def radtransfer_singlethread(j, m, kappa, x, h, gridres, L, center=0, i0=0):
     """
 
     x -= center
-    # get order for sorting by distance from observer - farthest to nearest
-    order = (-x[:, 2]).argsort()
+    # sort from farthest to nearest; the observer is at +z, as radtransfer() assumes when it stacks its slabs
+    order = x[:, 2].argsort()
     j, m, kappa, x, h = (
         np.copy(j)[order],
         np.copy(m)[order],
