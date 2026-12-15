@@ -128,7 +128,8 @@ strip units going in and put them back on the result.
 
 
 The same deposition will run on an NVIDIA GPU with ``backend="cuda"``
-(``pip install meshoid[cuda]``), where ``dtype`` picks the precision -
+(``pip install meshoid[cuda]``, or ``meshoid[cuda13]`` for the CUDA 13
+runtime), where ``dtype`` picks the precision -
 ``float32`` is ~10x faster than ``float64`` on consumer cards, which run
 double precision at 1/64 rate, and both agree with the CPU result to
 summation-order roundoff. Every call has to convert and upload the

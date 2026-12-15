@@ -49,12 +49,13 @@ def _run_in_threads(worker, nthreads):
 
 def _import_gpu_deposition():
     """Import the optional cuda backend, naming the fix if numba.cuda (supplied
-    by the separate numba-cuda package) is unavailable."""
+    by the separate numba-cuda package) or the CUDA runtime it loads is unavailable."""
     try:
         from . import gpu_deposition
-    except ImportError as exc:
+    except (ImportError, RuntimeError) as exc:  # a missing CUDA runtime library raises RuntimeError
         raise ImportError(
-            "backend='cuda' requires the numba-cuda package: pip install meshoid[cuda]"
+            "backend='cuda' requires the numba-cuda package and the CUDA runtime: "
+            "pip install 'meshoid[cuda]' (CUDA 12) or 'meshoid[cuda13]' (CUDA 13)"
         ) from exc
     return gpu_deposition
 
