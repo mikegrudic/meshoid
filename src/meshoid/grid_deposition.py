@@ -32,6 +32,21 @@ def _normalize_box_size(box_size):
     return float(box_size)
 
 
+def _normalize_center(center):
+    """The njit cores need an array center; numba cannot type a list or tuple."""
+    return np.asarray(center, dtype=np.float64)
+
+
+def _run_in_threads(worker, nthreads):
+    """Run worker(i) for i in range(nthreads) on threads, re-raising the first
+    worker exception in the caller."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=nthreads) as pool:
+        for future in [pool.submit(worker, i) for i in range(nthreads)]:
+            future.result()
+
+
 def _import_gpu_deposition():
     """Import the optional cuda backend, naming the fix if numba.cuda (supplied
     by the separate numba-cuda package) is unavailable."""
@@ -147,6 +162,7 @@ def GridSurfaceDensity(
         rate) for ~1e-6 relative error, while on CPU it measures no faster.
     """
     box_size = _normalize_box_size(box_size)
+    center = _normalize_center(center)
     _validate_backend(backend, dtype)
 
     if backend == "cuda":
@@ -183,14 +199,7 @@ def _run_parallel_splatting(splatting_func, f, x, h, center, size, res, box_size
     def _worker(i):
         results[i] = splatting_func(fc[i], xc[i], hc[i], center, size, res, box_size)
 
-    threads = []
-    from threading import Thread
-    for i in range(nthreads):
-        t = Thread(target=_worker, args=(i,))
-        t.start()
-        threads.append(t)
-    for t in threads:
-        t.join()
+    _run_in_threads(_worker, nthreads)
 
     out = np.zeros(shape)
     for r in results:
@@ -405,6 +414,7 @@ def Grid_PPZ_DataCube(f, x, h, center, size, z, h_z, res, box_size=-1.0, paralle
     parallel - whether to run in parallel (default True)
     """
     box_size = _normalize_box_size(box_size)
+    center = _normalize_center(center)
     if not parallel:
         return Grid_PPZ_DataCube_core(f, x, h, center, size, z, h_z, res, box_size)
 
@@ -416,13 +426,7 @@ def Grid_PPZ_DataCube(f, x, h, center, size, z, h_z, res, box_size=-1.0, paralle
         fc, xc, hc, zc, hzc = (c[i] for c in chunks)
         results[i] = Grid_PPZ_DataCube_core(fc, xc, hc, center, size, zc, hzc, res, box_size)
 
-    from threading import Thread
-
-    threads = [Thread(target=_worker, args=(i,)) for i in range(nthreads)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    _run_in_threads(_worker, nthreads)
 
     out = np.zeros((res[0], res[0], res[1]))
     for r in results:
@@ -672,6 +676,7 @@ def WeightedGridInterp3D(f, wt, x, h, center, size, res=128, box_size=-1.0):
 
 def GridDensity(f, x, h, center, size, res=128, box_size=None, parallel=True):
     box_size = _normalize_box_size(box_size)
+    center = _normalize_center(center)
     if parallel:
         return _run_parallel_splatting(GridDensity_core, f, x, h, center, size, res, box_size, ndim=3)
     else:
@@ -844,11 +849,8 @@ def GridSurfaceDensityMulti_core(f, x, h, center, size, res=128, box_size=-1):
 
 
 def _run_parallel_splatting_multi(splatting_func, f, x, h, center, size, res, box_size):
-    """Thread-parallel runner for multi-channel splat cores returning (res,res,k).
-
-    Mirrors _run_parallel_splatting; kept separate so that helper's line count
-    (and thus the numba cache keys of the cores below it) stays untouched.
-    """
+    """Thread-parallel runner for multi-channel splat cores returning (res,res,k);
+    mirrors _run_parallel_splatting."""
     nthreads = get_num_threads()
     fc = np.array_split(f, nthreads, 0)
     xc = np.array_split(x, nthreads, 0)
@@ -858,15 +860,7 @@ def _run_parallel_splatting_multi(splatting_func, f, x, h, center, size, res, bo
     def _worker(i):
         results[i] = splatting_func(fc[i], xc[i], hc[i], center, size, res, box_size)
 
-    from threading import Thread
-
-    threads = []
-    for i in range(nthreads):
-        t = Thread(target=_worker, args=(i,))
-        t.start()
-        threads.append(t)
-    for t in threads:
-        t.join()
+    _run_in_threads(_worker, nthreads)
 
     out = np.zeros((res, res, f.shape[1]))
     for r in results:
@@ -919,6 +913,7 @@ def GridSurfaceDensityMulti(
         raise ValueError("GridSurfaceDensityMulti needs an (N,k) weights array; use GridSurfaceDensity for (N,)")
     _validate_backend(backend, dtype)
     box_size = _normalize_box_size(box_size)
+    center = _normalize_center(center)
 
     if backend == "cuda":
         gpu = _import_gpu_deposition()

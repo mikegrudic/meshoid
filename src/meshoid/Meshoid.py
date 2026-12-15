@@ -903,6 +903,3 @@ class Meshoid:
 
     def SPH_Density_Gradient(self):
         return dkernel_ngb_sum(self.pos, self.kernel_radius, self.ngb, self.boxsize) * kernel_norm[self.dim]
-
-    def SPH_gradient(self, f):
-        return kernel_gradient(f, self.pos, self.kernel_radius, self.ngb, self.boxsize)
