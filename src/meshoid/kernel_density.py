@@ -1,3 +1,4 @@
+import warnings
 from numba import vectorize, float32, float64, njit, jit, prange, cfunc
 import numpy as np
 from scipy.integrate import quad
@@ -81,8 +82,10 @@ def dkernel_ngb_sum(x, h, ngb, boxsize):
 #     return result
 
 
-@jit(fastmath=True, parallel=True)
-def HsmlIter(neighbor_dists, des_ngb, dim=3, error_norm=1e-6):
+_HSML_CONVERGED, _HSML_STALLED, _HSML_MAXITER = 0, 1, 2
+
+
+def HsmlIter(neighbor_dists, des_ngb, dim=3, error_norm=1e-6, max_iter=200):
     """
     Performs the iteration to get smoothing lengths, according to Eq. 26 in Hopkins 2015 MNRAS 450.
 
@@ -94,7 +97,32 @@ def HsmlIter(neighbor_dists, des_ngb, dim=3, error_norm=1e-6):
     -----------------
     dim - Dimensionality (default: 3)
     error_norm - Tolerance in the particle number density to stop iterating at (default: 1e-6)
+    max_iter - Maximum bisection steps per particle (default: 200)
+
+    A particle stops early, with a RuntimeWarning, if the bisection stops converging
+    (typically error_norm below the roundoff of the kernel sum) or hits max_iter.
+    Such particles get the last iterate.
     """
+    hsml, status, residual = _hsml_iter(neighbor_dists, des_ngb, dim, error_norm, max_iter)
+    for code, what in (
+        (_HSML_STALLED, "stopped converging (bisection bracket no longer shrinking)"),
+        (_HSML_MAXITER, f"hit max_iter={max_iter}"),
+    ):
+        bad = np.flatnonzero(status == code)
+        if bad.size:
+            warnings.warn(
+                f"HsmlIter: {bad.size} of {len(hsml)} particles {what} before reaching "
+                f"error_norm={error_norm:g}; worst |n_ngb - des_ngb| = {np.max(residual[bad]):.3g}, "
+                f"first indices {bad[:10].tolist()}. Returning the last iterate for these.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+    return hsml
+
+
+@jit(fastmath=True, parallel=True)
+def _hsml_iter(neighbor_dists, des_ngb, dim, error_norm, max_iter):
+    """Bisection core of HsmlIter; returns (hsml, status, residual) per particle."""
     if dim == 3:
         norm = 32.0 / 3
     elif dim == 2:
@@ -103,7 +131,8 @@ def HsmlIter(neighbor_dists, des_ngb, dim=3, error_norm=1e-6):
         norm = 8.0 / 3
     N, num_ngb = neighbor_dists.shape
     hsml = np.zeros(N)
-    n_ngb = 0.0
+    status = np.zeros(N, dtype=np.int8)
+    residual = np.zeros(N)
     bound_coeff = 1.0 / (1 - (2 * norm) ** (-1.0 / 3))
     for i in prange(N):
         # Count exactly-coincident neighbors (zero distance, incl. the particle
@@ -130,8 +159,11 @@ def HsmlIter(neighbor_dists, des_ngb, dim=3, error_norm=1e-6):
 
         upper = neighbor_dists[i, des_ngb - 1] * bound_coeff
         lower = neighbor_dists[i, 1]
-        error = 1e100
-        while error > error_norm:
+        h = (upper + lower) / 2
+        error = np.inf
+        status[i] = _HSML_MAXITER
+        for _ in range(max_iter):
+            width = upper - lower
             h = (upper + lower) / 2
             n_ngb = 0.0
             for j in range(num_ngb):
@@ -143,8 +175,18 @@ def HsmlIter(neighbor_dists, des_ngb, dim=3, error_norm=1e-6):
             else:
                 lower = h
             error = np.fabs(n_ngb - des_ngb)
+            if error <= error_norm:
+                status[i] = _HSML_CONVERGED
+                break
+            # Bisection halves the bracket each step. Once upper and lower are adjacent floats
+            # the midpoint rounds onto an endpoint and h repeats forever, with the residual
+            # stuck at the roundoff of the kernel sum.
+            if upper - lower >= 0.75 * width:
+                status[i] = _HSML_STALLED
+                break
         hsml[i] = h
-    return hsml
+        residual[i] = error
+    return hsml, status, residual
 
 
 @njit(fastmath=True, error_model="numpy", cache=True)

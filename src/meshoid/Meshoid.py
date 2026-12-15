@@ -227,7 +227,7 @@ class Meshoid:
 
         self.printv("Iterating for smoothing lengths...")
 
-        self.kernel_radius = HsmlIter(self.ngbdist, des_ngb=self.des_ngb, error_norm=1e-13, dim=self.dim)
+        self.kernel_radius = HsmlIter(self.ngbdist, des_ngb=self.des_ngb, error_norm=1e-12, dim=self.dim)
 
         self.printv("Smoothing lengths found!")
 
