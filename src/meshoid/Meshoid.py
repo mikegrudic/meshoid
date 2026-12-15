@@ -8,6 +8,15 @@ from .kernel_density import *
 from .derivatives import *
 from .periodic import nearest_image_v
 
+# Axis permutation for each named plane: the first two axes span the image, the last is the
+# plane normal (sightline for projections). "y" gives image axes (x, z), as Slice always has.
+_PLANE_AXES = {"x": [1, 2, 0], "y": [0, 2, 1], "z": [0, 1, 2]}
+
+
+def _check_plane_name(plane):
+    if plane not in _PLANE_AXES:
+        raise ValueError(f"plane must be 'x', 'y' or 'z' (or, for Slice, two orthonormal vectors), got {plane!r}")
+
 
 class Meshoid:
     """Meshoid object that stores particle data and kernel-weighting quantities, and implements various methods for integral and derivative operations."""
@@ -233,6 +242,22 @@ class Meshoid:
 
         self.density = self.des_ngb * self.m[self.particle_mask] / (self.volnorm * self.kernel_radius**self.dim)
         self.vol = self.m[self.particle_mask] / self.density
+
+    def _projection_coords(self, plane, center):
+        """Positions and center permuted so the sightline for `plane` is the last axis.
+        A (2,) center is taken to be in image coordinates already."""
+        if not isinstance(plane, str):
+            raise NotImplementedError(
+                "projections support only plane='x', 'y' or 'z'; rotate the positions for other orientations"
+            )
+        _check_plane_name(plane)
+        if plane == "z":
+            return self.pos, center
+        axes = _PLANE_AXES[plane]
+        center = np.asarray(center, dtype=np.float64)
+        if center.size == 3:
+            center = center[axes]
+        return self.pos[:, axes], center
 
     def get_kernel_weights(self):
         q = self.ngbdist / self.kernel_radius[:, None]
@@ -564,9 +589,9 @@ class Meshoid:
         size : optional
             Side length of the grid (default: None, will use the meshoid's predefined side length').
         plane : optional
-            The direction of the normal of the slicing plane, one of x, y, or z,
-            OR can give an iterable containing 2 orthogonal basis vectors that
-            specify the plane (default: 'z')
+            The normal of the slicing plane, one of 'x' (image axes y, z),
+            'y' (image axes x, z) or 'z' (image axes x, y), OR two orthonormal
+            3D vectors giving the image axes (default: 'z')
         center : array_like, optional
             (2,) or (3,) array containing the coordaintes of the center of the grid (default: None, will use the meshoid's predefined center)
         res : int, optional
@@ -593,11 +618,14 @@ class Meshoid:
         y = np.copy(x)
         x, y = np.meshgrid(x, y, indexing="ij")
 
-        slicegrid = np.c_[x.flatten(), y.flatten(), np.zeros(res * res)] + center
-        if plane == "x":
-            slicegrid = np.c_[np.zeros(res * res), x.flatten(), y.flatten()] + center
-        elif plane == "y":
-            slicegrid = np.c_[x.flatten(), np.zeros(res * res), y.flatten()] + center
+        if isinstance(plane, str):
+            _check_plane_name(plane)
+            e1, e2 = np.eye(3)[_PLANE_AXES[plane][:2]]
+        else:
+            e1, e2 = (np.asarray(e, dtype=np.float64) for e in plane)
+            if not np.allclose([e1 @ e1, e2 @ e2, e1 @ e2], [1, 1, 0], rtol=0, atol=1e-10):
+                raise ValueError("Slice plane basis vectors must be orthonormal")
+        slicegrid = np.outer(x.flatten(), e1) + np.outer(y.flatten(), e2) + center
 
         f_grid = self.Reconstruct(f, slicegrid, order, slope_limiter=slope_limiter)
         shape = res, res
@@ -699,6 +727,7 @@ class Meshoid:
         multigrid=False,
         backend="cpu",
         dtype=np.float64,
+        plane="z",
     ):
         """
         Computes the surface density of a quantity f defined on the meshoid on a grid of sightlines. e.g. if f is the particle masses, you will get mass surface density.
@@ -724,6 +753,8 @@ class Meshoid:
             "cpu" (default) or "cuda"; see grid_deposition.GridSurfaceDensity
         dtype: optional
             deposition precision, np.float64 (default) or np.float32 (cuda only)
+        plane: str, optional
+            sightline axis: 'z' (default; image axes x, y), 'x' (image axes y, z) or 'y' (image axes x, z)
 
         Returns
         -------
@@ -735,6 +766,7 @@ class Meshoid:
             center = self.center
         if size is None:
             size = self.L
+        pos, center = self._projection_coords(plane, center)
         kwargs = {"parallel": (False if self.n_jobs == 1 else True), "conservative": conservative}
         if multigrid:
             if backend != "cpu":
@@ -745,7 +777,7 @@ class Meshoid:
             kwargs.update(backend=backend, dtype=dtype)
         return renderer(
             f,
-            self.pos,
+            pos,
             np.clip(smooth_fac * self.kernel_radius, 2 * size / res, 1e100),
             center,
             size,
@@ -754,7 +786,9 @@ class Meshoid:
             **kwargs,
         )
 
-    def MassWeightedAverage(self, f, masses=None, size=None, center=None, res=128, smooth_fac=1.0, conservative=False):
+    def MassWeightedAverage(
+        self, f, masses=None, size=None, center=None, res=128, smooth_fac=1.0, conservative=False, plane="z"
+    ):
         """
         Computes the surface density of a quantity f defined on the meshoid on a grid of sightlines. e.g. if f is the particle masses, you will get mass surface density.
 
@@ -772,6 +806,8 @@ class Meshoid:
             the resolution of the grid of sightlines (default: 128)
         smooth_fac: float, optional
             smoothing lengths are increased by this factor (default: 1.)
+        plane: str, optional
+            sightline axis: 'z' (default; image axes x, y), 'x' (image axes y, z) or 'y' (image axes x, z)
 
         Returns
         -------
@@ -785,9 +821,10 @@ class Meshoid:
             center = self.center
         if size is None:
             size = self.L
+        pos, center = self._projection_coords(plane, center)
 
         args = (
-            self.pos,
+            pos,
             np.clip(smooth_fac * self.kernel_radius, 2 * size / res, 1e100),
             center,
             size,
@@ -799,7 +836,7 @@ class Meshoid:
 
         return GridSurfaceDensity(f * masses, *args) / GridSurfaceDensity(masses, *args)
 
-    def ProjectedAverage(self, f, size=None, center=None, res=128, smooth_fac=1.0):  # plane="z",
+    def ProjectedAverage(self, f, size=None, center=None, res=128, smooth_fac=1.0, plane="z"):
         """
         Computes the average value of a quantity f along a Cartesian grid of sightlines from +/- infinity.
 
@@ -815,6 +852,8 @@ class Meshoid:
             the resolution of the grid of sightlines (default: 128)
         smooth_fac: float, optional
             smoothing lengths are increased by this factor (default: 1.)
+        plane: str, optional
+            sightline axis: 'z' (default; image axes x, y), 'x' (image axes y, z) or 'y' (image axes x, z)
 
         Returns
         -------
@@ -824,9 +863,10 @@ class Meshoid:
             center = self.center
         if size is None:
             size = self.L
+        pos, center = self._projection_coords(plane, center)
         return GridAverage(
             f,
-            self.pos,
+            pos,
             np.clip(smooth_fac * self.kernel_radius, 2 * size / res, 1e100),
             center,
             size,
@@ -834,7 +874,7 @@ class Meshoid:
             self._grid_boxsize,
         )
 
-    def Projection(self, f, size=None, center=None, res=128, smooth_fac=1.0):
+    def Projection(self, f, size=None, center=None, res=128, smooth_fac=1.0, plane="z"):
         """
         Computes the integral of quantity f along a Cartesian grid of sightlines
         from +/- infinity. e.g. plugging in 3D density for f will return
@@ -852,6 +892,8 @@ class Meshoid:
             the resolution of the grid of sightlines (default: 128)
         smooth_fac: float, optional
             smoothing lengths are increased by this factor (default: 1.)
+        plane: str, optional
+            sightline axis: 'z' (default; image axes x, y), 'x' (image axes y, z) or 'y' (image axes x, z)
 
         Returns
         -------
@@ -861,9 +903,10 @@ class Meshoid:
             center = self.center
         if size is None:
             size = self.L
+        pos, center = self._projection_coords(plane, center)
         return GridSurfaceDensity(
             f * self.vol,
-            self.pos,
+            pos,
             np.clip(smooth_fac * self.kernel_radius, 2 * size / res, 1e100),
             center,
             size,
