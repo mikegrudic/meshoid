@@ -23,9 +23,12 @@ license = "MIT"
 license-files = ["LICEN[CS]E*"]
 
 # numba.cuda is provided by the separate numba-cuda package, needed only for
-# the optional backend="cuda" deposition
+# the optional backend="cuda" deposition. Its cu12/cu13 extras bring the CUDA
+# runtime libraries, without which numba.cuda fails to import. CUDA 12 runs on
+# NVIDIA drivers >= 525, CUDA 13 needs >= 580.
 [project.optional-dependencies]
-cuda = ["numba-cuda"]
+cuda = ["numba-cuda[cu12]"]
+cuda13 = ["numba-cuda[cu13]"]
 
 [project.urls]
 Homepage = "https://github.com/mikegrudic/meshoid"

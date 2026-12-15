@@ -18,7 +18,7 @@ try:
     from meshoid.gpu_deposition import cuda_available
 
     HAVE_CUDA = cuda_available()
-except ImportError:  # numba.cuda not installed
+except (ImportError, RuntimeError):  # numba-cuda, or the CUDA runtime it loads, missing
     HAVE_CUDA = False
 
 requires_cuda = pytest.mark.skipif(not HAVE_CUDA, reason="no CUDA device available")
@@ -208,6 +208,24 @@ def test_cuda_backend_reports_missing_numba_cuda(monkeypatch):
     monkeypatch.setitem(sys.modules, "meshoid.gpu_deposition", None)
     f, x, h, center, size, res = _setup()
     with pytest.raises(ImportError, match="numba-cuda"):
+        GridSurfaceDensity(f, x, h, center, size, res, backend="cuda")
+
+
+def test_cuda_backend_reports_missing_cuda_runtime(monkeypatch):
+    """numba-cuda without the CUDA runtime libraries fails to import with a
+    RuntimeError; that must also turn into the install hint."""
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if fromlist and "gpu_deposition" in fromlist:
+            raise RuntimeError('Failure finding "libcudart.so.13 or libcudart.so.12"')
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    f, x, h, center, size, res = _setup()
+    with pytest.raises(ImportError, match=r"meshoid\[cuda\]"):
         GridSurfaceDensity(f, x, h, center, size, res, backend="cuda")
 
 
